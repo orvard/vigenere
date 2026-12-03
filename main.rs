@@ -3,11 +3,14 @@ const ALPHABET: [char; 29] = [
     'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z', 'å', 'ä', 'ö',
 ];
 
-// Approximate letter frequencies in Swedish (%) in ALPHABET order (a..=ö)
 const SWEDISH_FREQ: [f64; 29] = [
     10.04, 1.31, 1.71, 4.90, 9.85, 1.81, 3.44, 2.85, 5.01, 0.90, 3.24, 4.81,
     3.55, 8.45, 4.06, 1.57, 0.01, 7.88, 5.32, 8.89, 1.86, 2.55, 0.06, 0.11,
     0.49, 0.04, 1.66, 2.10, 1.50,
+];
+
+const COMMON_SWEDISH_WORDS: [&str; 12] = [
+    "och", "att", "det", "som", "för", "på", "är", "med", "en", "ett", "av", "den",
 ];
 
 fn char_to_idx(c: char) -> Option<usize> {
@@ -35,10 +38,9 @@ fn index_of_coincidence(slice: &[usize]) -> f64 {
     numerator as f64 / denominator as f64
 }
 
-fn estimate_key_length(cipher_indices: &[usize], max_len: usize) -> usize {
+fn top_key_lengths(cipher_indices: &[usize], max_len: usize, top_n: usize) -> Vec<(usize, f64)> {
     let upper = max_len.min(cipher_indices.len() / 2).max(1);
-    let mut best_len = 1;
-    let mut best_ioc = -1.0;
+    let mut scored = Vec::new();
 
     for key_len in 1..=upper {
         let mut sum_ioc = 0.0;
@@ -59,15 +61,13 @@ fn estimate_key_length(cipher_indices: &[usize], max_len: usize) -> usize {
         }
 
         if active_cols > 0 {
-            let avg_ioc = sum_ioc / active_cols as f64;
-            if avg_ioc > best_ioc {
-                best_ioc = avg_ioc;
-                best_len = key_len;
-            }
+            scored.push((key_len, sum_ioc / active_cols as f64));
         }
     }
 
-    best_len
+    scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    scored.truncate(top_n);
+    scored
 }
 
 fn solve_shift(column: &[usize]) -> usize {
@@ -99,33 +99,6 @@ fn solve_shift(column: &[usize]) -> usize {
     best_shift
 }
 
-fn encrypt(plaintext: &str, key: &str) -> String {
-    let key_indices: Vec<usize> = key.chars().filter_map(char_to_idx).collect();
-    if key_indices.is_empty() {
-        return plaintext.to_string();
-    }
-
-    let mut out = String::with_capacity(plaintext.len());
-    let mut k_pos = 0;
-
-    for c in plaintext.chars() {
-        if let Some(p_idx) = char_to_idx(c) {
-            let shift = key_indices[k_pos % key_indices.len()];
-            let c_idx = (p_idx + shift) % 29;
-            let mut ch = idx_to_char(c_idx);
-            if c.is_uppercase() {
-                ch = ch.to_uppercase().next().unwrap_or(ch);
-            }
-            out.push(ch);
-            k_pos += 1;
-        } else {
-            out.push(c);
-        }
-    }
-
-    out
-}
-
 fn decrypt(ciphertext: &str, key_indices: &[usize]) -> String {
     if key_indices.is_empty() {
         return ciphertext.to_string();
@@ -152,42 +125,41 @@ fn decrypt(ciphertext: &str, key_indices: &[usize]) -> String {
     out
 }
 
-fn crack_swedish_vigenere(ciphertext: &str, max_key_len: usize) -> (String, String) {
-    let cipher_indices: Vec<usize> = ciphertext.chars().filter_map(char_to_idx).collect();
-    if cipher_indices.is_empty() {
-        return (String::new(), ciphertext.to_string());
-    }
-
-    let key_len = estimate_key_length(&cipher_indices, max_key_len);
-    let mut key_indices = Vec::with_capacity(key_len);
-    let mut key_str = String::with_capacity(key_len);
-
-    for offset in 0..key_len {
-        let col: Vec<usize> = cipher_indices
-            .iter()
-            .skip(offset)
-            .step_by(key_len)
-            .copied()
-            .collect();
-        let shift = solve_shift(&col);
-        key_indices.push(shift);
-        key_str.push(idx_to_char(shift));
-    }
-
-    let plaintext = decrypt(ciphertext, &key_indices);
-    (key_str, plaintext)
+fn swedish_word_hits(text: &str) -> usize {
+    let lower = text.to_lowercase();
+    lower
+        .split(|c: char| !c.is_alphabetic())
+        .filter(|word| !word.is_empty() && COMMON_SWEDISH_WORDS.contains(word))
+        .count()
 }
 
 fn main() {
-    let sample = "Sommaren i Stockholm bjuder på ljusa kvällar, båtutflykter i skärgården \
-                  och långa promenader längs vattnet. När hösten kommer blir luften klarare \
-                  och staden får ett helt annat lugn.";
+    // Replace with your actual ciphertext
+    let ciphertext = "Vörppäp wän äwäpwä äw wäpwäp.";
 
-    let key = "älg";
-    let ciphertext = encrypt(sample, key);
-    let (found_key, decrypted) = crack_swedish_vigenere(&ciphertext, 12);
+    let cipher_indices: Vec<usize> = ciphertext.chars().filter_map(char_to_idx).collect();
+    let candidates = top_key_lengths(&cipher_indices, 20, 3);
 
-    println!("Ciphertext:\n{ciphertext}\n");
-    println!("Recovered key: {found_key}");
-    println!("Decrypted:\n{decrypted}");
+    for (key_len, ioc) in candidates {
+        let mut key_indices = Vec::with_capacity(key_len);
+        let mut key_str = String::with_capacity(key_len);
+
+        for offset in 0..key_len {
+            let col: Vec<usize> = cipher_indices
+                .iter()
+                .skip(offset)
+                .step_by(key_len)
+                .copied()
+                .collect();
+            let shift = solve_shift(&col);
+            key_indices.push(shift);
+            key_str.push(idx_to_char(shift));
+        }
+
+        let decrypted = decrypt(ciphertext, &key_indices);
+        let word_hits = swedish_word_hits(&decrypted);
+        println!(
+            "key_len={key_len} (IoC={ioc:.4}, key='{key_str}', word_hits={word_hits}):\n  {decrypted}\n"
+        );
+    }
 }
